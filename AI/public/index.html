@@ -1,0 +1,187 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Document Q&A (RAG) Prototype</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <div class="app-container">
+      <!-- Collapsible Sidebar -->
+      <div class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+          <h3>Uploaded Documents</h3>
+          <button class="collapse-btn" id="collapseBtn">−</button>
+        </div>
+        
+        <div class="document-list" id="documentList">
+          <div class="empty-state">
+            <p>Click "Upload" above to add PDF, DOCX, or PPTX files</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Content -->
+      <div class="main-content" id="mainContent">
+        <button class="expand-btn" id="expandBtn">›</button>
+        
+        <h1>Document Q&A (RAG) Prototype</h1>
+
+        <div class="uploader">
+          <h3>Upload a document (pdf, docx, pptx)</h3>
+          <input type="file" id="fileInput" />
+          <button id="uploadBtn">Upload</button>
+          <div id="uploadStatus"></div>
+        </div>
+
+        <div class="chat">
+          <h3>Ask a question</h3>
+          <div class="messages" id="msgs"></div>
+          <div class="input-group">
+            <input type="text" id="q" placeholder="Enter your question..." />
+            <button id="ask">Ask</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      // detect if UI served from backend (same origin) or from live-server
+      const API_BASE = (location.port === '3000' || location.hostname === 'localhost') ? '' : 'http://localhost:3000';
+      console.log('API_BASE=', API_BASE);
+
+      async function refreshFiles() {
+        try {
+          const r = await fetch(API_BASE + '/files');
+          
+          if (!r.ok) {
+            console.warn('Cannot fetch files list');
+            showEmptyState();
+            return;
+          }
+          
+          const files = await r.json();
+          const docList = document.getElementById('documentList');
+          
+          if (!files || files.length === 0) {
+            showEmptyState();
+          } else {
+            docList.innerHTML = files.map(file => `
+              <div class="document-item">
+                <div class="document-info">
+                  <div class="document-name">${file.name}</div>
+                  <div class="document-meta">${file.count || 0} chunks</div>
+                </div>
+              </div>
+            `).join('');
+          }
+        } catch (error) {
+          console.error('Error fetching files:', error);
+          showEmptyState();
+        }
+      }
+
+      function showEmptyState() {
+        const docList = document.getElementById('documentList');
+        docList.innerHTML = `
+          <div class="empty-state">
+            <p>No documents uploaded yet</p>
+            <p style="margin-top: 8px; font-size: 12px; color: #999;">
+              Click "Upload" to add PDF, DOCX, or PPTX files
+            </p>
+          </div>
+        `;
+      }
+
+      // Sidebar collapse/expand functionality
+      const sidebar = document.getElementById('sidebar');
+      const mainContent = document.getElementById('mainContent');
+      const collapseBtn = document.getElementById('collapseBtn');
+      const expandBtn = document.getElementById('expandBtn');
+
+      collapseBtn.addEventListener('click', () => {
+        if (sidebar.classList.contains('collapsed')) {
+          sidebar.classList.remove('collapsed');
+          mainContent.classList.remove('expanded');
+          collapseBtn.textContent = '−';
+        } else {
+          sidebar.classList.add('collapsed');
+          mainContent.classList.add('expanded');
+          collapseBtn.textContent = '+';
+        }
+      });
+
+      expandBtn.addEventListener('click', () => {
+        sidebar.classList.remove('collapsed');
+        mainContent.classList.remove('expanded');
+        collapseBtn.textContent = '−';
+      });
+
+      document.getElementById('uploadBtn').addEventListener('click', async () => {
+        const inp = document.getElementById('fileInput');
+        if (!inp.files.length) return alert('pick a file');
+        const fd = new FormData();
+        fd.append('file', inp.files[0]);
+        const statusEl = document.getElementById('uploadStatus');
+        statusEl.textContent = 'Uploading...';
+        try {
+          const r = await fetch(API_BASE + '/upload', { method: 'POST', body: fd });
+          const text = await r.text();
+          let j = null;
+          try { j = JSON.parse(text); } catch(e) { /* not JSON */ }
+          if (!r.ok) {
+            console.error('Upload failed', r.status, text);
+            let errorMsg = text;
+            try {
+              const errorJson = JSON.parse(text);
+              if (errorJson.error) errorMsg = errorJson.error;
+              if (errorJson.detail) errorMsg += ': ' + errorJson.detail;
+            } catch(e) { /* not JSON */ }
+            statusEl.textContent = `Upload failed: ${errorMsg}`;
+          } else {
+            if (j && j.ok) {
+              statusEl.textContent = `Indexed ${j.chunks} chunks`;
+            } else if (j) {
+              statusEl.textContent = JSON.stringify(j);
+            } else {
+              statusEl.textContent = `Upload succeeded: ${text}`;
+            }
+            await refreshFiles();
+          }
+        } catch (err) {
+          console.error('Upload error', err);
+          statusEl.textContent = 'Upload error: ' + String(err);
+        }
+      });
+
+      document.getElementById('ask').addEventListener('click', async () => {
+        const q = document.getElementById('q').value;
+        if (!q) return;
+        const msgs = document.getElementById('msgs');
+        const udiv = document.createElement('div'); 
+        udiv.className='msg user'; 
+        udiv.textContent='You: '+q; 
+        msgs.appendChild(udiv);
+        
+        const res = await fetch(API_BASE + '/query', { 
+          method: 'POST', 
+          headers: {'Content-Type':'application/json'}, 
+          body: JSON.stringify({ q }) 
+        });
+        const j = await res.json();
+        const bdiv = document.createElement('div'); 
+        bdiv.className='msg bot'; 
+        bdiv.innerHTML = '<strong>Answer:</strong><br/>' + (j.answer || '');
+        const sdiv = document.createElement('div'); 
+        sdiv.className='sources'; 
+        sdiv.textContent = 'Matches: ' + (j.matches || []).map(m=>`${m.source} [chunk ${m.idx}] (score ${m.score && m.score.toFixed?m.score.toFixed(3):m.score})`).join('; ');
+        msgs.appendChild(bdiv); 
+        msgs.appendChild(sdiv);
+        msgs.scrollTop = msgs.scrollHeight;
+      });
+
+      refreshFiles();
+    </script>
+  </body>
+</html>
